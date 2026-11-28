@@ -1,71 +1,90 @@
-"""
-Capítulo 10 — Estruturas Modernas e Vetoriais: Embeddings e Busca por Similaridade.
+import os
+for var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
+            "VECLIB_MAXIMUM_THREADS"):
+    os.environ[var] = "1"  # bibliotecas numéricas limitadas a 1 thread
 
-Compara a busca por similaridade do cosseno por Força Bruta (Flat Scan)
-contra um índice HNSW real (biblioteca hnswlib, mesma família de algoritmo
-usada por Faiss, Qdrant, Weaviate e pgvector), sobre 100.000 vetores de
-128 dimensões.
+import platform
+import time
+from importlib.metadata import version
 
-Nota de metodologia: a busca é medida em lote (200 consultas), não numa
-consulta isolada. Uma consulta isolada é distorcida por overhead de
-chamada entre Python e a biblioteca compilada em C++, o que mascara o
-ganho real do índice — o mesmo tipo de armadilha de medição discutido
-no Capítulo 11.
-
-Uso:
-    python test_vector_search.py
-"""
 import numpy as np
 import hnswlib
-import time
 
 N_VETORES = 100_000
 DIMENSOES = 128
-N_CONSULTAS = 200
+N_CONSULTAS = 200  # média de várias consultas
+K = 5
 
 
-def gerar_base(n_vetores, dimensoes, seed=42):
-    rng = np.random.default_rng(seed)
-    base = rng.standard_normal((n_vetores, dimensoes)).astype(np.float32)
-    base /= np.linalg.norm(base, axis=1, keepdims=True)
-    return base
+def br(x, casas):
+    """Formata no padrão brasileiro: 1.234,56."""
+    return f"{x:,.{casas}f}".replace(",", "_").replace(".", ",").replace("_", ".")
 
 
-def busca_forca_bruta(base, consultas):
+def gera_base(rng, dim_intrinseca=None):
+    """Base e consultas normalizadas. Sem dim_intrinseca, os vetores ocupam
+    todas as direções por igual; com ela, ficam perto de um subespaço dessa
+    dimensão (projeção mais um pequeno ruído)."""
+    n = N_VETORES + N_CONSULTAS
+    if dim_intrinseca is None:
+        v = rng.standard_normal((n, DIMENSOES), dtype=np.float32)
+    else:
+        projecao = rng.standard_normal((dim_intrinseca, DIMENSOES), dtype=np.float32)
+        latentes = rng.standard_normal((n, dim_intrinseca), dtype=np.float32)
+        ruido = rng.standard_normal((n, DIMENSOES), dtype=np.float32)
+        v = latentes @ projecao + 0.1 * ruido
+    v /= np.linalg.norm(v, axis=1, keepdims=True)
+    return v[:N_VETORES], v[N_VETORES:]
+
+
+def forca_bruta(base, consultas):
+    """Resposta exata, O(n × d) por consulta."""
+    vizinhos = []
     inicio = time.perf_counter()
     for q in consultas:
-        similaridades = np.dot(base, q)
-        np.argsort(similaridades)[-5:][::-1]
-    return (time.perf_counter() - inicio) / len(consultas)
+        sim = base @ q                        # normalizados: produto escalar = cosseno
+        top = np.argpartition(sim, -K)[-K:]   # O(n), sem ordenar a base inteira
+        vizinhos.append(top[np.argsort(-sim[top])])
+    return vizinhos, (time.perf_counter() - inicio) / len(consultas)
 
 
-def busca_hnsw(base, consultas, n_vetores, dimensoes):
-    index = hnswlib.Index(space="cosine", dim=dimensoes)
-    index.init_index(max_elements=n_vetores, ef_construction=200, M=16)
-    index.add_items(base, np.arange(n_vetores))
-    index.set_ef(50)
-
+def hnsw(base, consultas, exatos, t_exata):
+    indice = hnswlib.Index(space="cosine", dim=DIMENSOES)
+    indice.init_index(max_elements=len(base), ef_construction=200, M=16,
+                      random_seed=100)
+    indice.set_num_threads(1)
     inicio = time.perf_counter()
-    for q in consultas:
-        index.knn_query(q, k=5)
-    return (time.perf_counter() - inicio) / len(consultas)
+    indice.add_items(base, np.arange(len(base)))
+    construcao = round(time.perf_counter() - inicio, 1)  # s, como impresso
+    print(f"  HNSW: índice construído em {br(construcao, 1)} s")
+    for ef in (50, 200):
+        indice.set_ef(ef)
+        rotulos = []
+        inicio = time.perf_counter()
+        for q in consultas:                   # uma chamada por consulta, como acima
+            r, _ = indice.knn_query(q, k=K)
+            rotulos.append(r[0])
+        t = round((time.perf_counter() - inicio) / len(consultas) * 1e6)  # µs
+        acertos = sum(len(set(r) & set(e)) for r, e in zip(rotulos, exatos))
+        recall = acertos / (K * len(consultas))  # fração dos vizinhos exatos achados
+        print(f"  HNSW, ef = {ef}: {br(t, 0)} µs por consulta, "
+              f"recall@{K} = {br(recall, 3)}, {br(t_exata / t, 1)}x mais rápido")
+        if t < t_exata:  # consultas para a economia pagar a construção
+            n_eq = construcao * 1e6 / (t_exata - t)
+            print(f"    construção compensada após {br(n_eq, 0)} consultas")
 
 
-if __name__ == "__main__":
-    print(f"Gerando {N_VETORES:,} vetores com {DIMENSOES} dimensões...")
-    base_vetores = gerar_base(N_VETORES, DIMENSOES)
+print(f"{br(N_VETORES, 0)} vetores de {DIMENSOES} dimensões, "
+      f"{N_CONSULTAS} consultas, k = {K}")
+print(f"Python {platform.python_version()}, NumPy {np.__version__}, "
+      f"hnswlib {version('hnswlib')}, 1 thread")
 
-    rng = np.random.default_rng(1)
-    consultas = rng.standard_normal((N_CONSULTAS, DIMENSOES)).astype(np.float32)
-    consultas /= np.linalg.norm(consultas, axis=1, keepdims=True)
-
-    print(f"\nMedindo tempo médio por consulta ao longo de {N_CONSULTAS} consultas...")
-    tempo_fb = busca_forca_bruta(base_vetores, consultas)
-    tempo_hnsw = busca_hnsw(base_vetores, consultas, N_VETORES, DIMENSOES)
-
-    print(f"\n[Força Bruta — Flat Scan O(n*d)]")
-    print(f"Tempo médio por consulta: {tempo_fb * 1000:.4f} ms")
-
-    print(f"\n[Índice HNSW real — hnswlib]")
-    print(f"Tempo médio por consulta: {tempo_hnsw * 1000:.4f} ms")
-    print(f"Ganho: {tempo_fb / tempo_hnsw:.1f}x mais rápido")
+rng = np.random.default_rng(42)
+for nome, dim_intrinseca in (("aleatória", None),
+                              ("perto de um subespaço de dimensão 16", 16)):
+    base, consultas = gera_base(rng, dim_intrinseca)
+    exatos, t_exata = forca_bruta(base, consultas)
+    t_exata = round(t_exata * 1e6)           # µs; o ganho usa os valores impressos
+    print(f"\nBase {nome}")
+    print(f"  Força bruta: {br(t_exata, 0)} µs por consulta")
+    hnsw(base, consultas, exatos, t_exata)
