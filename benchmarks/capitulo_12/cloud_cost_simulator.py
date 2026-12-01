@@ -1,61 +1,59 @@
-"""
-Capítulo 12 — O Ciclo de Vida em Produção: Escala, Nuvem e Custo.
-
-Simula o impacto financeiro aproximado da complexidade algorítmica em
-faturas de provedores de nuvem serverless, usando a estrutura de
-precificação real da AWS Lambda (dois componentes): cobrança por
-requisição + cobrança por GB-segundo de duração.
-
-Valores de referência: preços oficiais da AWS Lambda (x86, us-east-1),
-consultados em julho de 2026. A AWS pode alterar esses valores; confirme
-na página oficial de precificação antes de usar para decisões reais.
-
-Uso:
-    python cloud_cost_simulator.py
-"""
 import math
 
-# Preços oficiais AWS Lambda, x86, us-east-1 (consultado em julho/2026)
-PRECO_POR_REQUISICAO = 0.20 / 1_000_000    # $0,20 por 1 milhão de requisições
-PRECO_POR_GB_SEGUNDO = 0.0000166667        # $ por GB-segundo (primeiros 6B GB-s/mês)
+# Preços da AWS Lambda, x86, us-east-1, consultados em 1 dez. 2026
+# (sem o nível gratuito)
+PRECO_POR_REQUISICAO = 0.20 / 1_000_000   # US$ 0,20 por milhão de requisições
+PRECO_POR_GB_SEGUNDO = 0.0000166667        # US$ por GB-segundo
+LIMITE_LAMBDA_S = 900                      # tempo máximo de uma execução
+
+# Modelo de tempo: coeficientes hipotéticos, não medições
+TEMPO_FIXO_MS = 0.5       # custo fixo de cada requisição
+NS_POR_OPERACAO = 10      # custo de cada operação elementar
+
+OPERACOES = {
+    "O(1)": lambda n: 1,
+    "O(log n)": lambda n: math.log2(n),
+    "O(n)": lambda n: n,
+    "O(n log n)": lambda n: n * math.log2(n),
+    "O(n²)": lambda n: n ** 2,
+}
 
 
-def calcular_custo_serverless(n_requisicoes, complexidade, memoria_mb=512):
-    """
-    Simula o custo financeiro aproximado de execução em nuvem, replicando
-    a estrutura real de cobrança da AWS Lambda: cobrança por requisição
-    MAIS cobrança por GB-segundo de duração.
-    """
-    if complexidade == "O(1)":
-        tempo_ms = 0.5
-    elif complexidade == "O(log n)":
-        tempo_ms = 0.5 + (math.log2(n_requisicoes) * 0.1)
-    elif complexidade == "O(n)":
-        tempo_ms = 0.5 + (n_requisicoes * 0.01)
-    elif complexidade == "O(n^2)":
-        tempo_ms = 0.5 + ((n_requisicoes ** 2) * 0.0001)
-    else:
-        raise ValueError(f"Complexidade não suportada: {complexidade}")
+def tempo_ms(complexidade, n_entrada):
+    """Tempo estimado de UMA execução que processa n_entrada elementos."""
+    operacoes = OPERACOES[complexidade](n_entrada)
+    return TEMPO_FIXO_MS + operacoes * NS_POR_OPERACAO / 1_000_000
 
-    tempo_segundos = tempo_ms / 1000.0
-    memoria_gb = memoria_mb / 1024.0
 
-    gb_segundos_totais = n_requisicoes * tempo_segundos * memoria_gb
-    custo_duracao = gb_segundos_totais * PRECO_POR_GB_SEGUNDO
-    custo_requisicoes = n_requisicoes * PRECO_POR_REQUISICAO
-    custo_total = custo_duracao + custo_requisicoes
+def custo_mensal(tempo_por_execucao_ms, n_requisicoes, memoria_mb=1769):
+    """Taxa por requisição + GB-segundos, como na AWS Lambda. O tempo pode
+    vir do modelo acima ou de um benchmark; a duração cobrada é arredondada
+    para cima, ao milissegundo."""
+    cobrado_s = math.ceil(tempo_por_execucao_ms) / 1000
+    gb_segundos = n_requisicoes * cobrado_s * memoria_mb / 1024
+    return (n_requisicoes * PRECO_POR_REQUISICAO
+            + gb_segundos * PRECO_POR_GB_SEGUNDO)
 
-    return tempo_ms, custo_total
+
+def br(x, casas):
+    return f"{x:,.{casas}f}".replace(",", "_").replace(".", ",").replace("_", ".")
 
 
 if __name__ == "__main__":
-    N = 50000
-    print("SIMULAÇÃO DE CUSTO EM NUVEM (AWS Lambda, x86, us-east-1)")
-    print("Preços consultados em julho de 2026 — confirme na página oficial")
-    print(f"Volume de dados (N): {N:,} registros\n")
-    print(f"{'Complexidade':<12} | {'Tempo por req (ms)':<19} | {'Custo estimado'}")
-    print("-" * 57)
-    for c in ["O(1)", "O(log n)", "O(n)", "O(n^2)"]:
-        tempo_ms, custo = calcular_custo_serverless(N, c)
-        aviso = "  <-- INSUSTENTÁVEL!" if custo > 1000 else ""
-        print(f"{c:<12} | {tempo_ms:<19,.2f} | ${custo:,.4f} USD{aviso}")
+    N, REQ = 10_000, 1_000_000
+    print("SIMULAÇÃO DE CUSTO NA AWS LAMBDA (x86, us-east-1, 1.769 MB)")
+    print(f"{br(REQ, 0)} requisições/mês; entrada de cada requisição: "
+          f"N = {br(N, 0)} e 2N = {br(2 * N, 0)}\n")
+    print(f"{'Complexidade':<12}| {'Tempo (N)':>11} | {'Tempo (2N)':>11} | "
+          f"{'Custo/mês (N)':>14} | {'Custo/mês (2N)':>14} | Fator")
+    for c in OPERACOES:
+        t1, t2 = tempo_ms(c, N), tempo_ms(c, 2 * N)
+        c1, c2 = custo_mensal(t1, REQ), custo_mensal(t2, REQ)
+        aviso = "  <- passa de 15 min" if t2 / 1000 > LIMITE_LAMBDA_S else ""
+        print(f"{c:<12}| {br(t1, 2):>8} ms | {br(t2, 2):>8} ms | "
+              f"US$ {br(c1, 2):>10} | US$ {br(c2, 2):>10} | "
+              f"{br(c2 / c1, 2)}x{aviso}")
+    base = custo_mensal(tempo_ms("O(n²)", N), REQ)
+    dobro = custo_mensal(tempo_ms("O(n²)", N), 2 * REQ)
+    print(f"\nO(n²), N = {br(N, 0)}, o dobro de requisições: "
+          f"US$ {br(dobro, 2)} ({br(dobro / base, 2)}x)")
