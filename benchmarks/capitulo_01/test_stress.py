@@ -27,7 +27,7 @@ def encontrar_musicas_duplicadas_otimizada(playlist):
 def executar_benchmark():
     tamanhos = [1000, 5000, 10000, 50000, 100000]
 
-    print(f"{'Tamanho (n)':<12} | {'Ingênuo O(n²) (s)':<20} | {'Otimizado O(n) (s)':<20}")
+    print(f"{'Tamanho (n)':<12} | {'Ingênuo (s)':<20} | {'Otimizado (s)':<20}")
     print("-" * 58)
 
     for n in tamanhos:
@@ -36,11 +36,11 @@ def executar_benchmark():
 
         # Medição da solução ingênua
         inicio = time.perf_counter()
-        if n <= 10000:  # Limita o O(n²) para evitar travamento do benchmark
+        if n <= 10000:  # A versão ingênua só roda até n = 10.000
             encontrar_musicas_duplicadas_ingenua(playlist)
             tempo_ingenua = f"{time.perf_counter() - inicio:.5f}"
         else:
-            tempo_ingenua = "ABORTADO (> 1 min)"
+            tempo_ingenua = "NÃO EXECUTADO"
 
         # Medição da solução otimizada
         inicio = time.perf_counter()
