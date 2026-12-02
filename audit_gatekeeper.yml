@@ -1,0 +1,24 @@
+name: Guardiao de Performance - Agente Auditor de IA
+
+on:
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  auditoria-algoritmica:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Baixar codigo do repositorio
+        uses: actions/checkout@v7
+
+      - name: Configurar Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+
+      # Simplificação didática: audita a pasta src/ inteira,
+      # e não só os arquivos alterados no PR
+      - name: Executar Agente Auditor de AST e IA
+        run: |
+          python scripts/audit_agent.py src/
